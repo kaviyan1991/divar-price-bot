@@ -36,10 +36,13 @@ def build(con, now):
             moves.append(((m_now - m_old) * 100 / m_old, f"{bm} ({analytics.describe(ads[0])})", year, m_now))
     new_ads = con.execute("SELECT COUNT(*) FROM ads WHERE status<>'skipped' AND first_seen>?",
                           (week_ago,)).fetchone()[0]
-    gone = con.execute("SELECT COUNT(*) FROM ads WHERE status='removed' AND removed_at>?",
+    sold = con.execute(f"SELECT COUNT(*) FROM ads WHERE {analytics.SQL_SOLD} AND removed_at>?",
                        (week_ago,)).fetchone()[0]
+    expired = con.execute(f"SELECT COUNT(*) FROM ads WHERE {analytics.SQL_EXPIRED} AND removed_at>?",
+                          (week_ago,)).fetchone()[0]
     lines = ["🗓 <b>گزارش هفتگی بازار خودروهای خارجی گیلان</b>",
-             f"آگهی جدید این هفته: {fa_num(new_ads)} | حذف‌شده (احتمالاً فروخته‌شده): {fa_num(gone)}"]
+             f"آگهی جدید این هفته: {fa_num(new_ads)}",
+             f"احتمالاً فروخته‌شده: {fa_num(sold)} | منقضی‌شده بدون فروش: {fa_num(expired)}"]
     if not moves:
         lines.append("\nهنوز دادهٔ کافی برای مقایسه با هفتهٔ قبل جمع نشده است.")
         return "\n".join(lines + market_lines(con, now))
@@ -99,20 +102,21 @@ def market_lines(con, now):
     speeds, supplies = [], []
     for grp in exact_groups(con):
         rep = grp[0]
-        days, n, label = analytics.sale_speed(con, rep)
-        if label:
-            speeds.append((days, _label(rep), n))
+        days, n, label, rate = analytics.sale_speed(con, rep)
+        if label and n >= 8:  # tiny groups give meaningless 0% / 100%
+            speeds.append((rate, _label(rep), n))
         cur, old = analytics.supply(con, rep, now)
         if old >= 3:
             supplies.append(((cur - old) * 100 / old, _label(rep), cur))
     out = []
     if speeds:
-        speeds.sort()
-        out.append("\n🔥 <b>سریع‌ترین فروش:</b>")
-        out += [f"• {escape_html(bm)}: {fa_num(int(d))} روز" for d, bm, n in speeds[:3]]
+        speeds.sort(reverse=True)
+        out.append("\n🔥 <b>پرفروش‌ترین‌ها</b> (بیشترین درصد فروش):")
+        out += [f"• {escape_html(bm)}: {fa_num(round(r * 100))}٪ از {fa_num(n)} آگهی" for r, bm, n in speeds[:3]]
         if len(speeds) > 3:
-            out.append("🧊 <b>کندترین فروش:</b>")
-            out += [f"• {escape_html(bm)}: {fa_num(int(d))} روز" for d, bm, n in speeds[-3:][::-1]]
+            out.append("🧊 <b>سخت‌فروش‌ترین‌ها</b> (کمترین درصد فروش):")
+            out += [f"• {escape_html(bm)}: {fa_num(round(r * 100))}٪ از {fa_num(n)} آگهی"
+                    for r, bm, n in speeds[-3:][::-1]]
     ups = sorted([s for s in supplies if s[0] >= 20], reverse=True)[:3]
     downs = sorted([s for s in supplies if s[0] <= -20])[:3]
     if ups:
@@ -181,8 +185,10 @@ def build_daily(con, day):
     s, e = start.strftime("%Y-%m-%dT%H:%M:%SZ"), end.strftime("%Y-%m-%dT%H:%M:%SZ")
     new = con.execute("SELECT * FROM ads WHERE post_eligible=1 AND status IN ('active','removed') "
                       "AND first_seen>=? AND first_seen<?", (s, e)).fetchall()
-    gone = con.execute("SELECT COUNT(*) FROM ads WHERE status='removed' AND duplicate_of IS NULL "
+    sold = con.execute(f"SELECT COUNT(*) FROM ads WHERE {analytics.SQL_SOLD} AND duplicate_of IS NULL "
                        "AND removed_at>=? AND removed_at<?", (s, e)).fetchone()[0]
+    expired = con.execute(f"SELECT COUNT(*) FROM ads WHERE {analytics.SQL_EXPIRED} AND duplicate_of IS NULL "
+                          "AND removed_at>=? AND removed_at<?", (s, e)).fetchone()[0]
     drops = []
     for r in con.execute("SELECT DISTINCT token FROM price_history WHERE seen_at>=? AND seen_at<?", (s, e)):
         pts = con.execute("SELECT price FROM price_history WHERE token=? AND seen_at<? ORDER BY seen_at",
@@ -190,8 +196,10 @@ def build_daily(con, day):
         if len(pts) >= 2 and pts[0]["price"] and pts[-1]["price"] and pts[-1]["price"] < pts[0]["price"]:
             ad = con.execute("SELECT * FROM ads WHERE token=?", (r["token"],)).fetchone()
             first, last = pts[0]["price"], pts[-1]["price"]
-            if first >= config.PRICE_FLOOR and last >= config.PRICE_FLOOR:
-                drops.append(((first - last) * 100 / first, ad, first, last))
+            pct = (first - last) * 100 / first
+            # a "drop" of more than half is a typo fix (e.g. 6,450 billion -> 7.1 billion), not a real cut
+            if first >= config.PRICE_FLOOR and last >= config.PRICE_FLOOR and pct <= 50:
+                drops.append((pct, ad, first, last))
     below = []
     for ad in new:
         if ad["status"] != "active":
@@ -202,7 +210,8 @@ def build_daily(con, day):
     jy, jm, jd = g2j(day.year, day.month, day.day)
     lines = [f"🌙 <b>خلاصهٔ امروز بازار گیلان — {fa_num(jd)} {MONTHS[jm - 1]}</b>", "",
              f"🆕 آگهی جدید: {fa_num(len(new))}",
-             f"❌ حذف‌شده (احتمالاً فروخته‌شده): {fa_num(gone)}",
+             f"✅ احتمالاً فروخته‌شده: {fa_num(sold)}",
+             f"⌛ منقضی‌شده بدون فروش: {fa_num(expired)}",
              f"💰 کاهش قیمت: {fa_num(len(drops))} آگهی"]
     if below:
         lines.append("\n🔻 <b>زیر قیمت بازار امروز:</b>")
