@@ -2,6 +2,7 @@
 Works only when the ADMIN_ID secret (the owner's Telegram user id) is set."""
 import datetime as dt
 
+import analytics
 import config
 import db
 import telegram
@@ -53,7 +54,8 @@ def stats_text(con, d=None):
         f"خطاهای امروز: {get('errors')} | مسدودی دیوار امروز: {get('blocks')}",
         "",
         f"آگهی فعال: {fa_num(q('SELECT COUNT(*) FROM ads WHERE status=?', 'active'))}",
-        f"حذف‌شده (فروخته‌شده): {fa_num(q('SELECT COUNT(*) FROM ads WHERE status=?', 'removed'))}",
+        f"احتمالاً فروخته‌شده: {fa_num(q('SELECT COUNT(*) FROM ads WHERE ' + analytics.SQL_SOLD))}",
+        f"منقضی‌شده بدون فروش: {fa_num(q('SELECT COUNT(*) FROM ads WHERE ' + analytics.SQL_EXPIRED))}",
         f"در صف بررسی: {fa_num(q('SELECT COUNT(*) FROM ads WHERE status=?', 'pending'))}",
         f"پست‌های فعلی کانال: {fa_num(q('SELECT COUNT(*) FROM ads WHERE message_id IS NOT NULL'))}",
     ])
