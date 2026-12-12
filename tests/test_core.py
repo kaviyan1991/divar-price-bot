@@ -229,14 +229,32 @@ class ExactMatchTests(unittest.TestCase):
         self.assertEqual(self.an.seller_type("فروش در نمایشگاه اتو پارس"), "نمایشگاه")
 
     def test_sale_speed_and_search(self):
+        # 3 removed within a week (sold) vs 7 similar ads listed for 30+ days (unsold)
         for j, days in enumerate((3, 5, 6)):
             _add(self.con, f"r{j}", status="removed", removed_at=f"2026-09-{1 + days:02d}T00:00:00Z")
         w0 = self.con.execute("SELECT * FROM ads WHERE token='w0'").fetchone()
-        self.assertEqual(self.an.sale_speed(self.con, w0)[2], "🔥 داغ")
+        days, judged, label, rate = self.an.sale_speed(self.con, w0)
+        self.assertEqual((judged, round(rate, 2), label), (10, 0.3, "🙂 معمولی"))
+        self.assertEqual(days, 5)
         txt = interact.search_text(self.con, "پرادو 2022")
         self.assertIn("تحلیل بازار گیلان", txt)
+        self.assertIn("فروخته‌شده: ۳", txt)
         self.assertIn("در هیچ مقایسه‌ای حساب نشدند", txt)
-        self.assertIn("سرعت فروش این مدل: داغ", main.caption(self.con, w0))
+        self.assertIn("سرعت فروش این مدل: معمولی", main.caption(self.con, w0))
+
+    def test_30_day_expiry_is_not_a_sale(self):
+        _add(self.con, "sold", status="removed", removed_at="2026-09-10T00:00:00Z")
+        _add(self.con, "expired", status="removed", removed_at="2026-10-02T00:00:00Z")
+        _add(self.con, "backfill", status="removed", removed_at="2026-09-05T00:00:00Z", post_eligible=0)
+        get = lambda t: self.con.execute("SELECT * FROM ads WHERE token=?", (t,)).fetchone()
+        self.assertEqual(self.an.removal_kind(get("sold")), "sold")
+        self.assertEqual(self.an.removal_kind(get("expired")), "expired")
+        self.assertEqual(self.an.removal_kind(get("backfill")), "expired")  # start date unknown
+        self.assertIsNone(self.an.removal_kind(get("w0")))
+        self.assertIn("احتمالاً فروخته شد", main.caption(self.con, get("sold")))
+        self.assertIn("منقضی شد", main.caption(self.con, get("expired")))
+        n = lambda sql: self.con.execute("SELECT COUNT(*) FROM ads WHERE " + sql).fetchone()[0]
+        self.assertEqual((n(self.an.SQL_SOLD), n(self.an.SQL_EXPIRED)), (1, 2))
 
 
 class NoPriceTests(unittest.TestCase):
