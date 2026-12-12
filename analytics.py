@@ -9,6 +9,33 @@ import config
 import stats
 
 HOT_DAYS, NORMAL_DAYS = 7, 21
+# Divar ads expire on their own after 30 days. An ad removed before this many days
+# (counted from the day the bot first saw it) is treated as sold; later = expired.
+SOLD_MAX_DAYS = 29
+# SQL pieces for the same rule (only ads seen from their first day can be judged).
+SQL_SOLD = ("status='removed' AND post_eligible=1 AND removed_at IS NOT NULL "
+            f"AND julianday(removed_at) - julianday(first_seen) < {SOLD_MAX_DAYS}")
+SQL_EXPIRED = ("status='removed' AND NOT (post_eligible=1 AND removed_at IS NOT NULL "
+               f"AND julianday(removed_at) - julianday(first_seen) < {SOLD_MAX_DAYS})")
+
+
+def removal_days(ad):
+    try:
+        a = dt.datetime.strptime(ad["first_seen"], "%Y-%m-%dT%H:%M:%SZ")
+        b = dt.datetime.strptime(ad["removed_at"], "%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError, KeyError, IndexError):
+        return None
+    return max(0, (b - a).total_seconds() / 86400)
+
+
+def removal_kind(ad):
+    """'sold', 'expired' or None (still active)."""
+    if ad["status"] != "removed":
+        return None
+    days = removal_days(ad)
+    if ad["post_eligible"] and days is not None and days < SOLD_MAX_DAYS:
+        return "sold"
+    return "expired"
 DEALER_WORDS = ("نمایشگاه", "اتوگالری", "اتو گالری", "گالری", "نمایندگی", "autogallery")
 SPEC_FIELDS = ("brand_model", "year", "zero_km", "customs", "fuel")
 LABELS = {"customs": "نوع پلاک", "fuel": "سوخت", "gearbox": "گیربکس", "color": "رنگ",
@@ -186,22 +213,31 @@ def plate_gap(con, ad):
 
 
 def sale_speed(con, ad):
-    """Median days until removal for identical cars seen from their first day."""
-    days = []
-    for r in similar(con, ad, statuses=("removed",), include_self=True):
+    """(median days to sell, judged ads, label, share sold) for identical cars.
+    Only ads seen from their first day count; an ad that sat 30 days and expired is unsold."""
+    sold, unsold = [], 0
+    for r in similar(con, ad, statuses=("active", "removed"), include_self=True):
         if not r["post_eligible"]:
             continue
-        try:
-            a = dt.datetime.strptime(r["first_seen"], "%Y-%m-%dT%H:%M:%SZ")
-            b = dt.datetime.strptime(r["removed_at"], "%Y-%m-%dT%H:%M:%SZ")
-            days.append(max(0, (b - a).days))
-        except (TypeError, ValueError):
-            continue
-    if len(days) < MIN_EXACT:
-        return None, len(days), None
-    med = stats.median(days)
-    label = "🔥 داغ" if med <= HOT_DAYS else ("🙂 معمولی" if med <= NORMAL_DAYS else "🧊 راکد")
-    return med, len(days), label
+        kind = removal_kind(r)
+        if kind == "sold":
+            sold.append(removal_days(r))
+        elif kind == "expired":
+            unsold += 1
+        else:  # still active: unsold only once it has been listed for 30 days
+            try:
+                age = (dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+                       - dt.datetime.strptime(r["first_seen"], "%Y-%m-%dT%H:%M:%SZ")).days
+            except (TypeError, ValueError):
+                continue
+            if age >= SOLD_MAX_DAYS:
+                unsold += 1
+    judged = len(sold) + unsold
+    if judged < MIN_EXACT:
+        return None, judged, None, None
+    rate = len(sold) / judged
+    label = "🔥 داغ" if rate >= 0.5 else ("🙂 معمولی" if rate >= 0.3 else "🧊 راکد")
+    return (stats.median(sold) if sold else None), judged, label, rate
 
 
 def supply(con, ad, now=None):
