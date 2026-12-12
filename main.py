@@ -235,9 +235,11 @@ def caption(con, ad):
     fair = analytics.fair_price(con, ad)
     if fair:
         lines.append(f"⚖️ قیمت منصفانه با این کارکرد: {fmt_price(fair)}")
-    days, _, label = analytics.sale_speed(con, ad)
+    days, _, label, rate = analytics.sale_speed(con, ad)
     if label:
-        lines.append(f"{label[:1]} سرعت فروش این مدل: {label[2:]} (معمولاً {to_fa_digits(int(days))} روزه)")
+        when = f"، معمولاً {to_fa_digits(round(days))} روزه" if days is not None else ""
+        lines.append(f"{label[:1]} سرعت فروش این مدل: {label[2:]} "
+                     f"({to_fa_digits(round(rate * 100))}٪ فروش رفته{when})")
     if stats.is_below_market(price, med):
         lines.append("🔻 زیر قیمت بازار")
     if ad["duplicate_of"]:
@@ -247,9 +249,13 @@ def caption(con, ad):
             lines.append(f"🔁 این ماشین قبلاً با قیمت {fmt_price(orig['current_price'])} آگهی شده بود")
         else:
             lines.append("🔁 این ماشین قبلاً هم آگهی شده بود")
-    if ad["status"] == "removed":
+    kind = analytics.removal_kind(ad)
+    if kind:
         days = days_between(ad["first_seen"], ad["removed_at"])
-        lines.append(f"❌ آگهی حذف شد (احتمالاً فروخته شد) بعد از {to_fa_digits(days)} روز")
+        if kind == "sold":
+            lines.append(f"✅ آگهی بعد از {to_fa_digits(days)} روز حذف شد (احتمالاً فروخته شد)")
+        else:
+            lines.append("⌛ آگهی منقضی شد (دیوار بعد از ۳۰ روز خودکار حذف می‌کند؛ احتمالاً فروش نرفت)")
         lines.append(f"آخرین قیمت: {fmt_price(price)}")
     return "\n".join(lines)[:1024]
 
@@ -311,6 +317,18 @@ def fixups(con):
         db.set_state(con, "noprice_cleanup", "2")
         con.commit()
         print(f"fixups: {deleted} of {len(rows)} post(s) without price deleted; the rest were marked")
+    if db.get_state(con, "expiry_fix_done") != "1" and not config.DRY_RUN:
+        # Old posts of expired ads said "probably sold". Re-edit them a few at a time.
+        last = int(db.get_state(con, "expiry_fix_cursor", "0") or 0)
+        rows = con.execute("SELECT rowid, token FROM ads WHERE rowid > ? AND message_id IS NOT NULL "
+                           "AND status='removed' ORDER BY rowid LIMIT 40", (last,)).fetchall()
+        for r in rows:
+            update_post(con, r["token"])
+            db.set_state(con, "expiry_fix_cursor", r["rowid"])
+        if len(rows) < 40:
+            db.set_state(con, "expiry_fix_done", "1")
+        con.commit()
+        print(f"fixups: {len(rows)} removed-ad post(s) re-labelled (sold/expired)")
 
 
 def postable(con):
