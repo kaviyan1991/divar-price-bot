@@ -134,20 +134,22 @@ def search_text(con, query):
     for grp in groups[:6]:
         a0 = grp[0]
         active = [a for a in grp if a["status"] == "active"]
-        removed = [a for a in grp if a["status"] == "removed"]
+        sold = [a for a in grp if analytics.removal_kind(a) == "sold"]
+        expired = [a for a in grp if analytics.removal_kind(a) == "expired"]
         head = (f"\n<b>{escape_html(to_fa(a0['brand_model']))} {fa_num(a0['year'])}</b> — "
                 f"{escape_html(analytics.describe(a0))}" + (" | صفر کیلومتر" if a0["zero_km"] else ""))
         lines.append(head)
         cur, n = analytics._median_min([a["current_price"] for a in active], analytics.MIN_EXACT)
         first, _ = analytics._median_min([a["first_price"] for a in active], analytics.MIN_EXACT)
-        last, nl = analytics._median_min([a["current_price"] for a in removed], analytics.MIN_EXACT)
-        lines.append(f"• فعال: {fa_num(len(active))} | حذف‌شده: {fa_num(len(removed))}")
+        last, nl = analytics._median_min([a["current_price"] for a in sold], analytics.MIN_EXACT)
+        lines.append(f"• فعال: {fa_num(len(active))} | فروخته‌شده: {fa_num(len(sold))} | "
+                     f"منقضی‌شده: {fa_num(len(expired))}")
         if cur:
             lines.append(f"• میانگین قیمت فعلی: {fmt_price(int(cur))}")
         if first:
             lines.append(f"• میانگین قیمت اولیه: {fmt_price(int(first))}")
         if last:
-            lines.append(f"• میانگین آخرین قیمت حذف‌شده‌ها: {fmt_price(int(last))}")
+            lines.append(f"• میانگین آخرین قیمت فروخته‌شده‌ها: {fmt_price(int(last))}")
         if not cur:
             lines.append(f"• کمتر از {fa_num(analytics.MIN_EXACT)} آگهی کاملاً مشابه؛ میانگین حساب نشد.")
     if len(groups) > 6:
@@ -194,9 +196,10 @@ def analysis_lines(con, ad):
         gap = round((mf - mn) * 100 / mn)
         out.append(f"• پلاک منطقه آزاد: {fmt_price(int(mf))} | پلاک ملی: {fmt_price(int(mn))} "
                    f"({'+' if gap > 0 else ''}{fa_num(gap)}٪)")
-    days, ns, label = analytics.sale_speed(con, ad)
+    days, ns, label, rate = analytics.sale_speed(con, ad)
     if label:
-        out.append(f"• سرعت فروش: {label} — میانه {fa_num(int(days))} روز ({fa_num(ns)} فروش)")
+        when = f"، معمولاً {fa_num(round(days))} روزه" if days is not None else ""
+        out.append(f"• سرعت فروش: {label} — {fa_num(round(rate * 100))}٪ از {fa_num(ns)} آگهی فروش رفت{when}")
     cur, old = analytics.supply(con, ad)
     if old >= 3:
         ch = round((cur - old) * 100 / old)
